@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Minimal Shimeji-ee configuration, written for wl-shimeji-nix's tests. -->
+<Mascot xmlns="http://www.group-finity.com/Mascot">
+	<BehaviorList>
+		<Behavior Name="Fall" Frequency="0" Hidden="true" />
+		<Behavior Name="Dragged" Frequency="0" Hidden="true" />
+		<Behavior Name="Thrown" Frequency="0" Hidden="true" />
+
+		<Behavior Name="StandUp" Frequency="100" />
+		<Behavior Name="WalkAlongFloor" Frequency="100" />
+	</BehaviorList>
+</Mascot>

@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wl-shimeji-nix <wl-shimeji-nix@localhost>
+Date: Sun, 13 Dec 2026 02:26:45 -0300
+Subject: [PATCH 5/5] layer_surface: one transparent pixel scaled up instead of
+ a full-size buffer
+
+The root surface only needs some buffer to be mapped. With wp_viewporter a
+1x1 buffer scaled to the surface size does the job, instead of allocating
+width*height*4 bytes of shared memory per output (8 MiB at 1080p). Falls back
+to the old buffer without viewporter.
+---
+ src/layer_surface.c | 44 +++++++++++++++++++++++++++++++-------------
+ src/layer_surface.h |  1 +
+ 2 files changed, 32 insertions(+), 13 deletions(-)
+
+diff --git a/src/layer_surface.c b/src/layer_surface.c
+index b9634a1..04a4b52 100644
+--- a/src/layer_surface.c
++++ b/src/layer_surface.c
+@@ -29,6 +29,26 @@ extern struct wl_compositor* compositor;
+ extern struct wl_subcompositor* subcompositor;
+ extern struct wl_shm* shm_manager;
+ extern struct zwlr_layer_shell_v1* wlr_layer_shell;
++extern struct wp_viewporter* viewporter;
++
++// A fully transparent root buffer: with wp_viewporter one pixel scaled to the
++// surface size is enough, instead of width*height*4 bytes of shared memory per
++// output (8 MiB at 1080p, 33 MiB at 4K).
++static struct wl_buffer* create_transparent_buffer(uint32_t width, uint32_t height)
++{
++    int memfd = memfd_create("layer_surface", MFD_CLOEXEC);
++    assert(memfd >= 0);
++
++    int fres = ftruncate(memfd, (__off_t)width*(__off_t)height*4);
++    UNUSED(fres);
++
++    struct wl_shm_pool* shm_pool = wl_shm_create_pool(shm_manager, memfd, height*width*4);
++    struct wl_buffer* buffer = wl_shm_pool_create_buffer(shm_pool, 0, width, height, width*4, WL_SHM_FORMAT_ARGB8888);
++    wl_shm_pool_destroy(shm_pool);
++
++    close(memfd);
++    return buffer;
++}
+ 
+ static void configure(void* data, struct zwlr_layer_surface_v1* wlr_layer_surface, uint32_t serial, uint32_t width, uint32_t height)
+ {
+@@ -42,19 +62,16 @@ static void configure(void* data, struct zwlr_layer_surface_v1* wlr_layer_surfac
+ 
+     _layer_surface->configure_serial = serial;
+ 
+-    if (_layer_surface->buffer) wl_buffer_destroy(_layer_surface->buffer);
+-
+-    int memfd = memfd_create("layer_surface", 0);
+-    assert(memfd >= 0);
+-
+-    int fres = ftruncate(memfd, (__off_t)width*(__off_t)height*4);
+-    UNUSED(fres);
+-
+-    struct wl_shm_pool* shm_pool = wl_shm_create_pool(shm_manager, memfd, height*width*4);
+-    _layer_surface->buffer = wl_shm_pool_create_buffer(shm_pool, 0, width, height, width*4, WL_SHM_FORMAT_ARGB8888);
+-    wl_shm_pool_destroy(shm_pool);
+-
+-    close(memfd);
++    if (viewporter && width && height) {
++        if (!_layer_surface->viewport)
++            _layer_surface->viewport = wp_viewporter_get_viewport(viewporter, _layer_surface->surface);
++        if (!_layer_surface->buffer)
++            _layer_surface->buffer = create_transparent_buffer(1, 1);
++        wp_viewport_set_destination(_layer_surface->viewport, width, height);
++    } else {
++        if (_layer_surface->buffer) wl_buffer_destroy(_layer_surface->buffer);
++        _layer_surface->buffer = create_transparent_buffer(width, height);
++    }
+ 
+     wl_surface_attach(_layer_surface->surface, _layer_surface->buffer, 0, 0);
+     wl_surface_set_input_region(_layer_surface->surface, _layer_surface->region);
+@@ -99,6 +116,7 @@ void layer_surface_destroy(struct layer_surface* _layer_surface)
+ {
+     if (!_layer_surface) return;
+ 
++    if (_layer_surface->viewport) wp_viewport_destroy(_layer_surface->viewport);
+     if (_layer_surface->layer_surface) zwlr_layer_surface_v1_destroy(_layer_surface->layer_surface);
+     if (_layer_surface->surface) wl_surface_destroy(_layer_surface->surface);
+     if (_layer_surface->buffer) wl_buffer_destroy(_layer_surface->buffer);
+diff --git a/src/layer_surface.h b/src/layer_surface.h
+index 4183e08..becc2f4 100644
+--- a/src/layer_surface.h
++++ b/src/layer_surface.h
+@@ -38,6 +38,7 @@ struct layer_surface
+     struct wl_region* region;
+ 
+     struct wl_surface* surface;
++    struct wp_viewport* viewport; // set when the root buffer is 1x1 and scaled up
+ 
+     uint32_t configure_serial;
+ 
+-- 
+2.56.1
+

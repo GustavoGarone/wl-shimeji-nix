@@ -1,0 +1,13 @@
+name: Verify
+description: Check and build the flake (Nix must already be installed)
+
+runs:
+  using: composite
+  steps:
+    - name: Flake check
+      shell: bash
+      run: nix flake check -L
+
+    - name: Build
+      shell: bash
+      run: nix build .#wl-shimeji -L

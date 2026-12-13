@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wl-shimeji-nix <wl-shimeji-nix@localhost>
+Date: Sun, 13 Dec 2026 02:30:50 -0300
+Subject: [PATCH 4/5] io: follow symlinks when filtering by file type
+
+io_find classified entries by d_type only, so symlinked prototype
+directories, symlinked plugins and symlinked atlas files were silently
+skipped, and so was everything on filesystems that report DT_UNKNOWN.
+Resolve those with fstatat.
+---
+ src/io.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/src/io.c b/src/io.c
+index e1ae43e..ea758fe 100644
+--- a/src/io.c
++++ b/src/io.c
+@@ -102,6 +102,15 @@ int32_t io_find(const char* path, const char* pattern, int32_t flags,
+             int match = (fnmatch(pattern, entry->d_name, 0) == 0);
+             int is_reg = (entry->d_type == DT_REG);
+             int is_dir = (entry->d_type == DT_DIR);
++            if (entry->d_type == DT_LNK || entry->d_type == DT_UNKNOWN) {
++                // Follow symlinks (e.g. prototypes linked from elsewhere);
++                // some filesystems also don't report types at all.
++                struct stat st;
++                if (fstatat(dirfd(dir), entry->d_name, &st, 0) == 0) {
++                    is_reg = S_ISREG(st.st_mode);
++                    is_dir = S_ISDIR(st.st_mode);
++                }
++            }
+ 
+             /* Determine if we add this entry based on type filtering */
+             int add = 0;
+@@ -279,6 +288,15 @@ int32_t io_find_at(int32_t atfd, const char* path, const char* pattern,
+             int match = (fnmatch(pattern, entry->d_name, 0) == 0);
+             int is_reg = (entry->d_type == DT_REG);
+             int is_dir = (entry->d_type == DT_DIR);
++            if (entry->d_type == DT_LNK || entry->d_type == DT_UNKNOWN) {
++                // Follow symlinks (e.g. prototypes linked from elsewhere);
++                // some filesystems also don't report types at all.
++                struct stat st;
++                if (fstatat(dirfd(dir), entry->d_name, &st, 0) == 0) {
++                    is_reg = S_ISREG(st.st_mode);
++                    is_dir = S_ISDIR(st.st_mode);
++                }
++            }
+ 
+             int add = 0;
+             if (match) {
+-- 
+2.56.1
+

@@ -1,0 +1,531 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wl-shimeji-nix <wl-shimeji-nix@localhost>
+Date: Sun, 13 Dec 2026 02:26:05 -0300
+Subject: [PATCH 1/5] Map window and cursor positions to the overlay surface's
+ real origin
+
+The layer surface respects panels' exclusive zones, so it can start below a
+top bar or right of a left panel, but window (IE) and cursor positions were
+converted using the output's origin. Everything a mascot did relative to a
+window was off by the panel's size.
+
+Track where the surface sits inside its output (config workarea_offset_x/y,
+or an optional plugin export wl_shimeji_plugin_workarea), and convert through
+it. Also do the window-follow math entirely in local coordinates: it used to
+subtract the output's y offset even from relative updates.
+---
+ src/actions/fallwithie.c |   7 ++-
+ src/actions/throwie.c    |  11 ++--
+ src/actions/walkwithie.c |   7 ++-
+ src/config.c             |  23 ++++++++
+ src/config.h             |   2 +
+ src/environment.c        | 123 +++++++++++++++++++++++++++++++--------
+ src/environment.h        |   5 ++
+ src/plugins.c            |  33 +++++++++++
+ src/plugins.h            |   8 +++
+ src/shimeji-overlay.c    |   3 +
+ 10 files changed, 186 insertions(+), 36 deletions(-)
+
+diff --git a/src/actions/fallwithie.c b/src/actions/fallwithie.c
+index d0081ee..ca04dc0 100644
+--- a/src/actions/fallwithie.c
++++ b/src/actions/fallwithie.c
+@@ -174,15 +174,16 @@ enum mascot_tick_result fallwithie_action_tick(struct mascot *mascot, struct mas
+             return mascot_tick_reenter;
+         }
+ 
+-        struct bounding_box *gc = environment_global_geometry(mascot->environment);
++        int32_t gc_x, gc_y;
++        environment_surface_origin(mascot->environment, &gc_x, &gc_y);
+ 
+         if (looking_right) {
+-            if (plugins_move_ie(gc->x + posx - ie_offt_x, gc->y + mascot_screen_y_to_mascot_y(mascot, posy) + ie_offt_y - bb.height) < 0) {
++            if (plugins_move_ie(gc_x + posx - ie_offt_x, gc_y + mascot_screen_y_to_mascot_y(mascot, posy) + ie_offt_y - bb.height) < 0) {
+                 mascot_set_behavior(mascot, mascot_fall_behavior(mascot));
+                 return mascot_tick_reenter;
+             }
+         } else {
+-            if (plugins_move_ie(gc->x + posx + ie_offt_x - bb.width, gc->y + mascot_screen_y_to_mascot_y(mascot, posy) + ie_offt_y - bb.height) < 0) {
++            if (plugins_move_ie(gc_x + posx + ie_offt_x - bb.width, gc_y + mascot_screen_y_to_mascot_y(mascot, posy) + ie_offt_y - bb.height) < 0) {
+                 mascot_set_behavior(mascot, mascot_fall_behavior(mascot));
+                 return mascot_tick_reenter;
+             }
+diff --git a/src/actions/throwie.c b/src/actions/throwie.c
+index c3d689b..8fb55b6 100644
+--- a/src/actions/throwie.c
++++ b/src/actions/throwie.c
+@@ -276,7 +276,8 @@ enum mascot_tick_result throwie_action_tick(struct mascot *mascot, struct mascot
+         struct bounding_box *bb = &data->start_point;
+         if (bb->x || bb->y || bb->width || bb->height) {
+             int32_t res = 0;
+-            struct bounding_box* gbb = environment_global_geometry(mascot->environment);
++            int32_t gbb_x, gbb_y;
++            environment_surface_origin(mascot->environment, &gbb_x, &gbb_y);
+             if (looking_right) {
+                 *bb = (struct bounding_box) {
+                     .x = bb->x + mascot->InitialVelX->value.f,
+@@ -285,8 +286,8 @@ enum mascot_tick_result throwie_action_tick(struct mascot *mascot, struct mascot
+                     .height = bb->height
+                 };
+                 res = plugins_move_ie(
+-                    gbb->x + bb->x,
+-                    gbb->y + bb->y
++                    gbb_x + bb->x,
++                    gbb_y + bb->y
+                 );
+             } else {
+                 *bb = (struct bounding_box) {
+@@ -296,8 +297,8 @@ enum mascot_tick_result throwie_action_tick(struct mascot *mascot, struct mascot
+                     .height = bb->height
+                 };
+                 res = plugins_move_ie(
+-                    gbb->x + bb->x,
+-                    gbb->y + bb->y
++                    gbb_x + bb->x,
++                    gbb_y + bb->y
+                 );
+             }
+             if (res < 0) return mascot_tick_next;
+diff --git a/src/actions/walkwithie.c b/src/actions/walkwithie.c
+index 278a131..4700b39 100644
+--- a/src/actions/walkwithie.c
++++ b/src/actions/walkwithie.c
+@@ -322,15 +322,16 @@ enum mascot_tick_result walkwithie_action_tick(struct mascot *mascot, struct mas
+             return mascot_tick_reenter;
+         }
+ 
+-        struct bounding_box *gc = environment_global_geometry(mascot->environment);
++        int32_t gc_x, gc_y;
++        environment_surface_origin(mascot->environment, &gc_x, &gc_y);
+ 
+         if (looking_right) {
+-            if (plugins_move_ie(gc->x + posx - ie_offt_x, gc->y + mascot_screen_y_to_mascot_y(mascot, posy) + ie_offt_y - bb.height) < 0) {
++            if (plugins_move_ie(gc_x + posx - ie_offt_x, gc_y + mascot_screen_y_to_mascot_y(mascot, posy) + ie_offt_y - bb.height) < 0) {
+                 mascot_set_behavior(mascot, mascot_fall_behavior(mascot));
+                 return mascot_tick_reenter;
+             }
+         } else {
+-            if (plugins_move_ie(gc->x + posx + ie_offt_x - bb.width, gc->y + mascot_screen_y_to_mascot_y(mascot, posy) + ie_offt_y - bb.height) < 0) {
++            if (plugins_move_ie(gc_x + posx + ie_offt_x - bb.width, gc_y + mascot_screen_y_to_mascot_y(mascot, posy) + ie_offt_y - bb.height) < 0) {
+                 mascot_set_behavior(mascot, mascot_fall_behavior(mascot));
+                 return mascot_tick_reenter;
+             }
+diff --git a/src/config.c b/src/config.c
+index 9828032..6bb2eb4 100644
+--- a/src/config.c
++++ b/src/config.c
+@@ -68,6 +68,11 @@ struct config {
+     int32_t allow_dragging_multihead;
+     int32_t unified_outputs;
+ 
++    // Where the overlay surface starts inside its output when panels reserve
++    // space (exclusive zones). -1: ask plugins, else assume panels on top.
++    int32_t workarea_offset_x;
++    int32_t workarea_offset_y;
++
+     float mascot_opacity;
+     float mascot_scale;
+ 
+@@ -119,6 +124,8 @@ bool config_parse(const char* path)
+ {
+ 
+     config.breeding = true;
++    config.workarea_offset_x = -1;
++    config.workarea_offset_y = -1;
+     config.dragging = true;
+     config.ie_interactions = false;
+     config.ie_throwing = false;
+@@ -228,6 +235,10 @@ bool config_parse(const char* path)
+             config_set_allow_dragging_multihead(parse_bool(value));
+         } else if (strcasecmp(key, "unified_outputs") == 0) {
+             config_set_unified_outputs(parse_bool(value));
++        } else if (strcasecmp(key, "workarea_offset_x") == 0) {
++            config.workarea_offset_x = atoi(value);
++        } else if (strcasecmp(key, "workarea_offset_y") == 0) {
++            config.workarea_offset_y = atoi(value);
+         } else if (strcasecmp(key, "prototypes_location") == 0) {
+             if (config.prototypes_location) {
+                 free(config.prototypes_location);
+@@ -290,6 +301,8 @@ void config_write(const char* path)
+     if (config.allow_throwing_multihead != -1) fprintf(file, "allow_throwing_multihead=%s\n", config.allow_throwing_multihead ? "true" : "false");
+     if (config.allow_dragging_multihead != -1) fprintf(file, "allow_dragging_multihead=%s\n", config.allow_dragging_multihead ? "true" : "false");
+     if (config.unified_outputs != -1) fprintf(file, "unified_outputs=%s\n", config.unified_outputs ? "true" : "false");
++    if (config.workarea_offset_x != -1) fprintf(file, "workarea_offset_x=%d\n", config.workarea_offset_x);
++    if (config.workarea_offset_y != -1) fprintf(file, "workarea_offset_y=%d\n", config.workarea_offset_y);
+     if (config.prototypes_location) fprintf(file, "prototypes_location=%s\n", config.prototypes_location);
+     if (config.plugins_location) fprintf(file, "plugins_location=%s\n", config.plugins_location);
+     if (config.socket_location) fprintf(file, "socket_location=%s\n", config.socket_location);
+@@ -701,6 +714,16 @@ const char* config_get_prototypes_location()
+     return config.prototypes_location;
+ }
+ 
++int32_t config_get_workarea_offset_x()
++{
++    return config.workarea_offset_x;
++}
++
++int32_t config_get_workarea_offset_y()
++{
++    return config.workarea_offset_y;
++}
++
+ const char* config_get_plugins_location()
+ {
+     return config.plugins_location;
+diff --git a/src/config.h b/src/config.h
+index 4499915..399747c 100644
+--- a/src/config.h
++++ b/src/config.h
+@@ -131,6 +131,8 @@ float config_get_opacity();
+ 
+ const char* config_get_prototypes_location();
+ const char* config_get_plugins_location();
++int32_t config_get_workarea_offset_x();
++int32_t config_get_workarea_offset_y();
+ const char* config_get_socket_location();
+ 
+ bool config_get_by_key(const char* key, char* dest, uint8_t size);
+diff --git a/src/environment.c b/src/environment.c
+index 0ef23e4..7dd9f31 100644
+--- a/src/environment.c
++++ b/src/environment.c
+@@ -26,6 +26,7 @@
+ #include "mascot.h"
+ #include "mascot_atlas.h"
+ #include "physics.h"
++#include "plugins.h"
+ #include "protocol/server.h"
+ #include "wayland_includes.h"
+ #include <errno.h>
+@@ -158,6 +159,10 @@ struct environment {
+   bool xdg_output_done;
+   int32_t lwidth, lheight;
+   int32_t lx, ly;
++  // Position of our layer surface inside the output: panels' exclusive zones
++  // push it right/down. Window and cursor positions are global, mascot
++  // positions are surface-local.
++  int32_t surface_off_x, surface_off_y;
+ 
+   struct {
+     struct list *referenced_mascots;
+@@ -3004,7 +3009,7 @@ int32_t environment_cursor_x(struct mascot *mascot, environment_t *env) {
+ 
+   return pointer->grabbed_subsurface
+              ? pointer->x
+-             : pointer->public_x - env->global_geometry.x;
++             : pointer->public_x - env->lx - env->surface_off_x;
+ }
+ 
+ int32_t environment_cursor_y(struct mascot *mascot, environment_t *env) {
+@@ -3018,7 +3023,7 @@ int32_t environment_cursor_y(struct mascot *mascot, environment_t *env) {
+ 
+   return pointer->grabbed_subsurface
+              ? pointer->y
+-             : pointer->public_y - env->global_geometry.y;
++             : pointer->public_y - env->ly - env->surface_off_y;
+ }
+ 
+ int32_t environment_cursor_dx(struct mascot *mascot, environment_t *env) {
+@@ -3940,17 +3945,20 @@ void environment_set_global_coordinates_searcher(
+ void environment_global_coordinates_delta(environment_t *environment_a,
+                                           environment_t *environment_b,
+                                           int32_t *dx, int32_t *dy) {
+-  if (!environment_a || !environment_b)
+-    return;
+   if (!dx || !dy)
+     return;
++  *dx = *dy = 0;
++  if (!environment_a || !environment_b)
++    return;
+ 
+   // Calculate difference between two environments in global coordinates
+   // This is useful for calculating the new position of a mascot when moving it
+   // between environments
+ 
+-  int32_t dx_ = environment_a->lx - environment_b->lx;
+-  int32_t dy_ = environment_a->ly - environment_b->ly;
++  int32_t dx_ = (environment_a->lx + environment_a->surface_off_x) -
++                (environment_b->lx + environment_b->surface_off_x);
++  int32_t dy_ = (environment_a->ly + environment_a->surface_off_y) -
++                (environment_b->ly + environment_b->surface_off_y);
+ 
+   *dx = dx_;
+   *dy = dy_;
+@@ -4065,6 +4073,62 @@ struct bounding_box *environment_global_geometry(environment_t *environment) {
+   return &environment->global_geometry;
+ }
+ 
++void environment_surface_origin(environment_t *env, int32_t *x, int32_t *y) {
++  if (!env) {
++    *x = *y = 0;
++    return;
++  }
++  // lx/ly, not global_geometry: multihead code adjusts the latter in place.
++  *x = env->lx + env->surface_off_x;
++  *y = env->ly + env->surface_off_y;
++}
++
++void environment_update_surface_offset(environment_t *env) {
++  if (!env || !env->is_ready)
++    return;
++
++  // Space the compositor kept for panels; the offset can't exceed it.
++  int32_t spare_x = env->lwidth - (int32_t)env->width;
++  int32_t spare_y = env->lheight - (int32_t)env->height;
++  if (spare_x < 0)
++    spare_x = 0;
++  if (spare_y < 0)
++    spare_y = 0;
++
++  int32_t off_x = config_get_workarea_offset_x();
++  int32_t off_y = config_get_workarea_offset_y();
++  if ((off_x < 0 && spare_x) || (off_y < 0 && spare_y)) {
++    int32_t insets[4] = {0};
++    int r = plugins_workarea(environment_name(env), env->lx, env->ly,
++                             env->lwidth, env->lheight, insets);
++    // A plugin will report it shortly (e.g. right after start): don't guess.
++    if (r == -2)
++      return;
++    bool known = r == 0;
++    // Unknown: assume the common case, panels on top. Set
++    // workarea_offset_x/y when that is wrong.
++    if (off_x < 0)
++      off_x = known ? insets[0] : 0;
++    if (off_y < 0)
++      off_y = known ? insets[1] : spare_y;
++  }
++  if (off_x < 0)
++    off_x = 0;
++  if (off_y < 0)
++    off_y = 0;
++  if (off_x > spare_x)
++    off_x = spare_x;
++  if (off_y > spare_y)
++    off_y = spare_y;
++
++  if (off_x != env->surface_off_x || off_y != env->surface_off_y) {
++    INFO("Environment %u: surface starts at +%d,+%d inside its output",
++         env->id, off_x, off_y);
++    env->surface_off_x = off_x;
++    env->surface_off_y = off_y;
++  }
++}
++
+ struct bounding_box *environment_local_geometry(environment_t *environment) {
+   if (!environment)
+     return NULL;
+@@ -4077,8 +4141,8 @@ void environment_to_global_coordinates(environment_t *environment, int32_t *x,
+     return;
+   if (!x || !y)
+     return;
+-  *x += environment->lx;
+-  *y += environment->ly;
++  *x += environment->lx + environment->surface_off_x;
++  *y += environment->ly + environment->surface_off_y;
+ }
+ 
+ void environment_recalculate_advertised_geometry(environment_t *env) {
+@@ -4377,8 +4441,15 @@ void environment_recalculate_ie_attachement(environment_t *env, bool is_active,
+     return;
+   pthread_scoped_lock(mascot_lock, &env->mascot_manager.mutex);
+ 
+-  // int32_t offset_x = env->workarea_geometry.x;
+-  int32_t offset_y = env->global_geometry.y;
++  // Work in surface-local coordinates: both window rectangles arrive in
++  // global ones.
++  int32_t origin_x, origin_y;
++  environment_surface_origin(env, &origin_x, &origin_y);
++  struct bounding_box old_geometry = active_ie.geometry;
++  old_geometry.x -= origin_x;
++  old_geometry.y -= origin_y;
++  new_geometry.x -= origin_x;
++  new_geometry.y -= origin_y;
+ 
+   for (uint32_t i = 0; i < env->mascot_manager.referenced_mascots->entry_count;
+        i++) {
+@@ -4402,42 +4473,42 @@ void environment_recalculate_ie_attachement(environment_t *env, bool is_active,
+     }
+ 
+     if (mascot_is_on_ie_left(mascot) &&
+-        (active_ie.geometry.x != environment_workarea_left(env))) {
++        (old_geometry.x != environment_workarea_left(env))) {
+       if (x != new_geometry.x) {
+         new_x = new_geometry.x;
+       }
+-      if (active_ie.geometry.y != new_geometry.y) {
+-        new_y += (new_geometry.y - active_ie.geometry.y);
++      if (old_geometry.y != new_geometry.y) {
++        new_y += (new_geometry.y - old_geometry.y);
+       }
+     } else if (mascot_is_on_ie_right(mascot) &&
+-               (active_ie.geometry.x + active_ie.geometry.width !=
++               (old_geometry.x + old_geometry.width !=
+                 environment_workarea_right(env))) {
+       if (x != new_geometry.x + new_geometry.width) {
+         new_x = new_geometry.x + new_geometry.width;
+       }
+-      if (active_ie.geometry.y != new_geometry.y) {
+-        new_y += (new_geometry.y - active_ie.geometry.y);
++      if (old_geometry.y != new_geometry.y) {
++        new_y += (new_geometry.y - old_geometry.y);
+       }
+     } else if (mascot_is_on_ie_top(mascot) &&
+-               (active_ie.geometry.y != environment_workarea_top(env))) {
++               (old_geometry.y != environment_workarea_top(env))) {
+       if (y != new_geometry.y) {
+         new_y = new_geometry.y;
+       }
+-      if (active_ie.geometry.x != new_geometry.x) {
+-        new_x += (new_geometry.x - active_ie.geometry.x);
++      if (old_geometry.x != new_geometry.x) {
++        new_x += (new_geometry.x - old_geometry.x);
+       }
+     } else if (mascot_is_on_ie_bottom(mascot) &&
+-               (active_ie.geometry.y + active_ie.geometry.height !=
++               (old_geometry.y + old_geometry.height !=
+                 environment_workarea_bottom(env))) {
+       if (y != new_geometry.y + new_geometry.height) {
+         new_y = new_geometry.y + new_geometry.height;
+       }
+-      if (active_ie.geometry.x != new_geometry.x) {
+-        new_x += (new_geometry.x - active_ie.geometry.x);
++      if (old_geometry.x != new_geometry.x) {
++        new_x += (new_geometry.x - old_geometry.x);
+       }
+     }
+ 
+-    new_y -= offset_y;
++
+ 
+     if (abs(new_x - x) > 25 || abs(new_y - y) > 25) {
+       mascot_set_behavior(mascot, mascot->prototype->fall_behavior);
+@@ -4483,8 +4554,10 @@ struct bounding_box environment_get_active_ie(environment_t *environment) {
+   }
+   return (struct bounding_box){
+       .type = OUTER_COLLISION,
+-      .x = active_ie.geometry.x - environment->global_geometry.x,
+-      .y = active_ie.geometry.y - environment->global_geometry.y,
++      .x = active_ie.geometry.x - environment->lx -
++           environment->surface_off_x,
++      .y = active_ie.geometry.y - environment->ly -
++           environment->surface_off_y,
+       .width = active_ie.geometry.width,
+       .height = active_ie.geometry.height};
+ }
+diff --git a/src/environment.h b/src/environment.h
+index 8d512f4..2a8bb89 100644
+--- a/src/environment.h
++++ b/src/environment.h
+@@ -209,6 +209,11 @@ void environment_set_affordance_manager(environment_t* environment, struct masco
+ 
+ struct bounding_box* environment_local_geometry(environment_t* environment);
+ struct bounding_box* environment_global_geometry(environment_t* environment);
++// Global logical position of this environment's surface (output origin plus
++// the space panels reserve above/left of it).
++void environment_surface_origin(environment_t* env, int32_t* x, int32_t* y);
++// Re-read that offset from config or plugins. Call with the environment lock.
++void environment_update_surface_offset(environment_t* env);
+ struct mascot* environment_mascot_by_coordinates(environment_t* environment, int32_t x, int32_t y);
+ struct mascot* environment_mascot_by_id(environment_t* environment, uint32_t id);
+ struct list* environment_mascot_list(environment_t* environment, pthread_mutex_t** list_mutex);
+diff --git a/src/plugins.c b/src/plugins.c
+index bd24e47..e48706b 100644
+--- a/src/plugins.c
++++ b/src/plugins.c
+@@ -12,6 +12,7 @@ struct plugin {
+     move_func move;
+     restore_func restore;
+     activate_func activate;
++    workarea_func workarea; // optional
+ 
+     char* name;
+     char* version;
+@@ -95,6 +96,7 @@ static plugin_t* plugin_load(const char* path, set_cursor_pos_func posfn, set_ac
+     plugin->move = dlsym(dlhandle, "wl_shimeji_plugin_move");
+     plugin->restore = dlsym(dlhandle, "wl_shimeji_plugin_restore");
+     plugin->activate = dlsym(dlhandle, "wl_shimeji_plugin_activate");
++    plugin->workarea = dlsym(dlhandle, "wl_shimeji_plugin_workarea");
+ 
+     if (!plugin->init) {
+         WARN("[Plugins] Failed to load plugin at %s: Unable to locate init function", path);
+@@ -349,6 +351,37 @@ int plugins_reactivate_ie()
+     return retcode;
+ }
+ 
++int plugins_workarea(const char* output_name, int32_t x, int32_t y, int32_t width, int32_t height, int32_t insets[4])
++{
++    plugin_t** p;
++    bool asked = false;
++
++    if (!plugins) return -1;
++
++    for(p=(plugin_t**)utarray_front(plugins);
++        p!=NULL;
++        p=(plugin_t**)utarray_next(plugins, p))
++    {
++        if (!*p || !(*p)->workarea) continue;
++        asked = true;
++
++        int retcode = -1;
++        setup_handlers(true);
++        int v = setjmp(checkpoint);
++        if (!v) retcode = (*p)->workarea(*p, output_name, x, y, width, height, insets);
++        setup_handlers(false);
++        if (v) {
++            // Not fatal for the plugin's other duties: just stop asking it.
++            WARN("[Plugins] Plugin %s workarea failed: %s", (*p)->name, v == 1 ? "Segmentation fault" : "Timed out");
++            (*p)->workarea = NULL;
++            continue;
++        }
++        if (retcode == 0) return 0;
++    }
++
++    return asked ? -2 : -1;
++}
++
+ int plugins_deinit()
+ {
+     plugin_t** p;
+diff --git a/src/plugins.h b/src/plugins.h
+index 348541c..24f384d 100644
+--- a/src/plugins.h
++++ b/src/plugins.h
+@@ -36,6 +36,13 @@ typedef int (*restore_func)(plugin_t*);
+ typedef int (*activate_func)(plugin_t*);
+ typedef void (*deinit_func)(plugin_t*);
+ 
++// Optional export "wl_shimeji_plugin_workarea": report the space panels
++// reserve on an output (global logical geometry given), as
++// insets[4] = {left, top, right, bottom}. Return 0 if known, -1 otherwise.
++// Called from the mascot thread with wl_shimeji's environment lock held:
++// return cached data, never call back into wl_shimeji.
++typedef int (*workarea_func)(plugin_t*, const char* output_name, int32_t x, int32_t y, int32_t width, int32_t height, int32_t insets[4]);
++
+ #ifndef BUILD_PLUGIN_SUPPORT
+ int plugins_init(const char* plugins_search_path, set_cursor_pos_func cursor_cb, set_active_ie_func active_ie_cb, window_moved_hint_func window_moved_hint_cb); // Loads all plugins from the specified path, initializes them using provided callbacks
+ int plugins_tick(); // Executes all plugins
+@@ -43,6 +50,7 @@ int plugins_deinit(); // Deinitializes all plugins
+ int plugins_move_ie(int x, int y);
+ int plugins_restore_ies();
+ int plugins_reactivate_ie(); // Activate topmost visible (should be inside workarea) window
++int plugins_workarea(const char* output_name, int32_t x, int32_t y, int32_t width, int32_t height, int32_t insets[4]); // 0: insets known; -2: a plugin can tell but doesn't know yet; -1: none can tell
+ #endif
+ 
+ int plugin_init(plugin_t* self, const char* name, const char* version, const char* author, const char* description, int64_t target_version);
+diff --git a/src/shimeji-overlay.c b/src/shimeji-overlay.c
+index 7b76471..08a19a0 100644
+--- a/src/shimeji-overlay.c
++++ b/src/shimeji-overlay.c
+@@ -378,6 +378,9 @@ void* mascot_manager_thread(void* arg)
+             environment_t* environment = list_get(server_state.environments, i);
+             if (!environment) continue;
+             c--;
++            // Panels can appear, move or resize at any time: about once a
++            // second, re-read where our surface sits inside its output.
++            if (tick % 25 == 0) environment_update_surface_offset(environment);
+             // environment_pre_tick(environment, tick);
+             environment_tick(environment, tick);
+             environment_commit(environment);
+-- 
+2.56.1
+

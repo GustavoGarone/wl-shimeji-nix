@@ -1,0 +1,258 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wl-shimeji-nix <wl-shimeji-nix@localhost>
+Date: Sun, 13 Dec 2026 02:29:46 -0300
+Subject: [PATCH] Report screens' work areas, fix KWin 6.8 and D-Bus setup
+
+- The KWin script used Window.visibleGeometryChanged, which KWin 6.8 no
+  longer has: connecting to it threw on the first window and stopped the
+  script, so no window was ever reported. Use frameGeometryChanged, and
+  connect through a guard so a missing signal can't abort the script.
+- The KWin script sends each screen's work area (MaximizeArea) when it
+  changes; the plugin exports wl_shimeji_plugin_workarea with it, so
+  wl_shimeji knows where panels push its overlay.
+- sd_bus_default_user returns >= 0 on success, not non-zero.
+- sd_bus_process's result was compared before being stored, hiding errors.
+- XDG_CURRENT_DESKTOP is a list (e.g. KDE:plasma).
+---
+ data.js | 86 +++++++++++++++++++++++++++++++++++++++++----------------
+ root.c  | 52 ++++++++++++++++++++++++++++++++--
+ 2 files changed, 111 insertions(+), 27 deletions(-)
+
+diff --git a/data.js b/data.js
+index 70a9940..ad4f157 100644
+--- a/data.js
++++ b/data.js
+@@ -1,3 +1,14 @@
++// Connect through these: a signal missing from this KWin version must not
++// abort the whole script.
++function on(signal, handler) {
++  if (signal) signal.connect(handler);
++}
++
++function off(signal, handler) {
++  if (!signal) return;
++  try { signal.disconnect(handler); } catch (e) {}
++}
++
+ function curPosChanged() {
+   callDBus("com.github.CluelessCatBurger.WlShimeji.KWinSupport", "/", "com.github.CluelessCatBurger.WlShimeji.KWinSupport.iface", "cursor", workspace.cursorPos.x, workspace.cursorPos.y, () => {});
+ }
+@@ -38,68 +49,68 @@ function activeIeChanged() {
+   callDBus("com.github.CluelessCatBurger.WlShimeji.KWinSupport", "/", "com.github.CluelessCatBurger.WlShimeji.KWinSupport.iface", "active_ie", win.internalId.toString(), true, x, y, width, height, () => {});
+ }
+ 
+-workspace.cursorPosChanged.connect(curPosChanged);
++on(workspace.cursorPosChanged, curPosChanged);
+ 
+-workspace.windowAdded.connect((win) => {
++on(workspace.windowAdded, (win) => {
+   if (win.layer != 2) return;
+-  win.visibleGeometryChanged.connect(activeIeChanged);
+-  win.stackingOrderChanged.connect(activeIeChanged);
+-  win.minimizedChanged.connect(() => {
++  on(win.frameGeometryChanged, activeIeChanged);
++  on(win.stackingOrderChanged, activeIeChanged);
++  on(win.minimizedChanged, () => {
+     if (win == topmost) {
+       callDBus("com.github.CluelessCatBurger.WlShimeji.KWinSupport", "/", "com.github.CluelessCatBurger.WlShimeji.KWinSupport.iface", "active_ie", "", false, 0, 0, 0, 0, () => {});
+       activeIeChanged();
+     }
+   });
+-  win.fullScreenChanged.connect(activeIeChanged);
+-  win.activeChanged.connect(activeIeChanged);
+-  win.interactiveMoveResizeStarted.connect(() => {
++  on(win.fullScreenChanged, activeIeChanged);
++  on(win.activeChanged, activeIeChanged);
++  on(win.interactiveMoveResizeStarted, () => {
+     if (win == topmost) {
+       callDBus("com.github.CluelessCatBurger.WlShimeji.KWinSupport", "/", "com.github.CluelessCatBurger.WlShimeji.KWinSupport.iface", "window_moved_hint", () => {});
+     }
+   });
+-  win.interactiveMoveResizeFinished.connect(() => {
++  on(win.interactiveMoveResizeFinished, () => {
+     if (win == topmost) {
+       callDBus("com.github.CluelessCatBurger.WlShimeji.KWinSupport", "/", "com.github.CluelessCatBurger.WlShimeji.KWinSupport.iface", "window_moved_hint", () => {});
+     }
+   });
+-  win.interactiveMoveResizeStepped.connect(() => {
++  on(win.interactiveMoveResizeStepped, () => {
+     if (win == topmost) {
+       callDBus("com.github.CluelessCatBurger.WlShimeji.KWinSupport", "/", "com.github.CluelessCatBurger.WlShimeji.KWinSupport.iface", "window_moved_hint", () => {});
+     }
+   });
+-  win.closed.connect(activeIeChanged);
++  on(win.closed, activeIeChanged);
+   activeIeChanged();
+ 
+ });
+-workspace.windowRemoved.connect((win) => {
++on(workspace.windowRemoved, (win) => {
+   activeIeChanged();
+   if (win.layer != 2) return;
+-  win.visibleGeometryChanged.disconnect(activeIeChanged);
+-  win.stackingOrderChanged.disconnect(activeIeChanged);
+-  win.minimizedChanged.connect(() => {
++  off(win.frameGeometryChanged, activeIeChanged);
++  off(win.stackingOrderChanged, activeIeChanged);
++  on(win.minimizedChanged, () => {
+     if (win == topmost) {
+       callDBus("com.github.CluelessCatBurger.WlShimeji.KWinSupport", "/", "com.github.CluelessCatBurger.WlShimeji.KWinSupport.iface", "active_ie", "", false, 0, 0, 0, 0, () => {});
+       activeIeChanged();
+     }
+   });
+-  win.fullScreenChanged.disconnect(activeIeChanged);
+-  win.activeChanged.disconnect(activeIeChanged);
+-  win.closed.disconnect(activeIeChanged);
++  off(win.fullScreenChanged, activeIeChanged);
++  off(win.activeChanged, activeIeChanged);
++  off(win.closed, activeIeChanged);
+ });
+ 
+-workspace.currentDesktopChanged.connect(() => { activeIeChanged() });
+-workspace.windowActivated.connect(activeIeChanged);
++on(workspace.currentDesktopChanged, () => { activeIeChanged() });
++on(workspace.windowActivated, activeIeChanged);
+ 
+ for (const win of workspace.stackingOrder) {
+   if (win.layer != 2) continue;
+-  win.visibleGeometryChanged.connect(activeIeChanged);
+-  win.stackingOrderChanged.connect(activeIeChanged);
+-  win.interactiveMoveResizeStarted.connect(() => {
++  on(win.frameGeometryChanged, activeIeChanged);
++  on(win.stackingOrderChanged, activeIeChanged);
++  on(win.interactiveMoveResizeStarted, () => {
+     if (win == topmost) {
+       callDBus("com.github.CluelessCatBurger.WlShimeji.KWinSupport", "/", "com.github.CluelessCatBurger.WlShimeji.KWinSupport.iface", "window_moved_hint", () => {});
+     }
+   });
+-  win.interactiveMoveResizeFinished.connect(() => {
++  on(win.interactiveMoveResizeFinished, () => {
+     if (win == topmost) {
+       callDBus("com.github.CluelessCatBurger.WlShimeji.KWinSupport", "/", "com.github.CluelessCatBurger.WlShimeji.KWinSupport.iface", "window_moved_hint", () => {});
+     }
+@@ -107,3 +118,30 @@ for (const win of workspace.stackingOrder) {
+ }
+ 
+ activeIeChanged();
++
++// Report each screen's work area (the screen minus panels) so wl_shimeji knows
++// where its overlay sits. Only sent when it changes.
++var lastWorkAreas = "";
++function workAreasChanged() {
++  var areas = [];
++  for (const screen of workspace.screens) {
++    const g = screen.geometry;
++    const a = workspace.clientArea(KWin.MaximizeArea, screen, workspace.currentDesktop);
++    areas.push([g.x, g.y, g.width, g.height, a.x, a.y, a.width, a.height].map(Math.round));
++  }
++  const key = JSON.stringify(areas);
++  if (key == lastWorkAreas) return;
++  lastWorkAreas = key;
++  for (const v of areas) {
++    callDBus("com.github.CluelessCatBurger.WlShimeji.KWinSupport", "/", "com.github.CluelessCatBurger.WlShimeji.KWinSupport.iface", "workarea", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], () => {});
++  }
++}
++
++on(workspace.screensChanged, workAreasChanged);
++on(workspace.virtualScreenGeometryChanged, workAreasChanged);
++// Panels can be added or resized without a dedicated signal; window changes
++// are frequent enough to catch that.
++on(workspace.windowAdded, workAreasChanged);
++on(workspace.windowRemoved, workAreasChanged);
++on(workspace.windowActivated, workAreasChanged);
++workAreasChanged();
+diff --git a/root.c b/root.c
+index e55b805..4315cb8 100644
+--- a/root.c
++++ b/root.c
+@@ -51,6 +51,12 @@ static int cursor_handler(sd_bus_message *msg, void *udata, sd_bus_error* ret_er
+ static int active_ie(sd_bus_message *msg, void* udata, sd_bus_error* ret_err);
+ static int new_ie_position(sd_bus_message *msg, void* udata, sd_bus_error* ret_err);
+ static int window_moved_hint(sd_bus_message *msg, void* udata, sd_bus_error* ret_err);
++static int workarea_handler(sd_bus_message *msg, void* udata, sd_bus_error* ret_err);
++
++// Work areas (screen minus panels) reported by the KWin script.
++#define MAX_SCREENS 16
++static struct { int32_t x, y, w, h, ax, ay, aw, ah; } screens[MAX_SCREENS];
++static int n_screens = 0;
+ 
+ static const sd_bus_vtable vtable[] = {
+     SD_BUS_VTABLE_START(0),
+@@ -66,6 +72,9 @@ static const sd_bus_vtable vtable[] = {
+     SD_BUS_METHOD(
+         "window_moved_hint", "", "", window_moved_hint, 0
+     ),
++    SD_BUS_METHOD(
++        "workarea", "iiiiiiii", "", workarea_handler, 0
++    ),
+     SD_BUS_VTABLE_END
+ };
+ 
+@@ -240,12 +249,12 @@ int wl_shimeji_plugin_init(plugin_t* _self, set_cursor_pos_func set_cursor, set_
+         return -1;
+     }
+ 
+-    if (strcmp("KDE", DE)) {
++    if (!strstr(DE, "KDE")) { // a colon-separated list
+         WARN("[KWinSupport] Plugin requires KDE desktop environment");
+         return -1;
+     }
+ 
+-    if (!sd_bus_default_user(&dbus)) {
++    if (sd_bus_default_user(&dbus) < 0) {
+         WARN("[KWinSupport] Failed to connect to D-Bus");
+         return -1;
+     }
+@@ -292,7 +301,7 @@ int wl_shimeji_plugin_init(plugin_t* _self, set_cursor_pos_func set_cursor, set_
+ int wl_shimeji_plugin_tick()
+ {
+     int retcode = 0;
+-    while ((retcode = sd_bus_process(dbus, NULL) != 0)) {
++    while ((retcode = sd_bus_process(dbus, NULL)) != 0) {
+         if (retcode < 0) {
+             WARN("[KWinSupportPlugin] Failed to process D-Bus messages");
+             return -1;
+@@ -453,3 +462,40 @@ static int window_moved_hint(sd_bus_message *msg, void* udata, sd_bus_error* ret
+ 
+     return errcode;
+ }
++
++static int workarea_handler(sd_bus_message *msg, void* udata, sd_bus_error* ret_err)
++{
++    (void)(udata);
++    (void)(ret_err);
++
++    int32_t v[8] = {0};
++    if (sd_bus_message_read(msg, "iiiiiiii", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]) >= 0) {
++        int i;
++        for (i = 0; i < n_screens; i++)
++            if (screens[i].x == v[0] && screens[i].y == v[1]) break;
++        if (i == n_screens && n_screens < MAX_SCREENS) n_screens++;
++        if (i < n_screens) {
++            screens[i].x = v[0]; screens[i].y = v[1]; screens[i].w = v[2]; screens[i].h = v[3];
++            screens[i].ax = v[4]; screens[i].ay = v[5]; screens[i].aw = v[6]; screens[i].ah = v[7];
++        }
++    }
++
++    return sd_bus_reply_method_return(msg, "");
++}
++
++// Only reads what the KWin script last reported: no D-Bus traffic here.
++int wl_shimeji_plugin_workarea(plugin_t* self, const char* output_name, int32_t x, int32_t y, int32_t width, int32_t height, int32_t insets[4])
++{
++    (void)(self);
++    (void)(output_name);
++    for (int i = 0; i < n_screens; i++) {
++        if (screens[i].x != x || screens[i].y != y) continue;
++        if (screens[i].w != width || screens[i].h != height) return -1; // stale
++        insets[0] = screens[i].ax - x;
++        insets[1] = screens[i].ay - y;
++        insets[2] = (x + width) - (screens[i].ax + screens[i].aw);
++        insets[3] = (y + height) - (screens[i].ay + screens[i].ah);
++        return 0;
++    }
++    return -1;
++}
+-- 
+2.56.1
+

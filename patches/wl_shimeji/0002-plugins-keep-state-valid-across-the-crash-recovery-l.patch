@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wl-shimeji-nix <wl-shimeji-nix@localhost>
+Date: Sun, 13 Dec 2026 02:26:45 -0300
+Subject: [PATCH 2/5] plugins: keep state valid across the crash-recovery
+ longjmp
+
+Plugin calls are guarded with setjmp/longjmp. Locals changed between setjmp
+and longjmp are indeterminate afterwards unless volatile; at -O0 this happened
+to work, with optimisations a crashing or hanging plugin could take the
+overlay down. Also skip plugins already unloaded after a crash instead of
+calling through a NULL pointer.
+---
+ src/plugins.c | 29 +++++++++++++++++------------
+ 1 file changed, 17 insertions(+), 12 deletions(-)
+
+diff --git a/src/plugins.c b/src/plugins.c
+index e48706b..f067a42 100644
+--- a/src/plugins.c
++++ b/src/plugins.c
+@@ -80,7 +80,7 @@ static void setup_handlers(bool setup) {
+ }
+ 
+ static plugin_t* plugin_load(const char* path, set_cursor_pos_func posfn, set_active_ie_func iefn, window_moved_hint_func window_moved_hint_cb) {
+-    plugin_t* plugin = calloc(1, sizeof(plugin_t));
++    plugin_t* volatile plugin = calloc(1, sizeof(plugin_t));
+     if (!plugin) ERROR("OOM");
+ 
+     void* dlhandle = dlopen(path, RTLD_NOW);
+@@ -185,7 +185,7 @@ int plugins_init(const char* plugins_search_path, set_cursor_pos_func cursor_cb,
+ 
+ int plugins_tick()
+ {
+-    plugin_t** p;
++    plugin_t** volatile p;
+ 
+     if (!plugins) return 0;
+ 
+@@ -193,6 +193,7 @@ int plugins_tick()
+         p!=NULL;
+         p=(plugin_t**)utarray_next(plugins, p))
+     {
++        if (!*p) continue; // unloaded after a crash
+         setup_handlers(true);
+         int v = setjmp(checkpoint);
+         if (!v) (*p)->tick(*p);
+@@ -224,9 +225,9 @@ int plugins_tick()
+ 
+ int plugins_move_ie(int x, int y)
+ {
+-    plugin_t** p;
++    plugin_t** volatile p;
+ 
+-    int retcode = -1;
++    volatile int retcode = -1;
+ 
+     if (!plugins) return 0;
+ 
+@@ -234,6 +235,7 @@ int plugins_move_ie(int x, int y)
+         p!=NULL;
+         p=(plugin_t**)utarray_next(plugins, p))
+     {
++        if (!*p) continue; // unloaded after a crash
+         if (!(*p)->move) continue;
+ 
+         setup_handlers(true);
+@@ -267,9 +269,9 @@ int plugins_move_ie(int x, int y)
+ 
+ int plugins_restore_ies()
+ {
+-    plugin_t** p;
++    plugin_t** volatile p;
+ 
+-    int retcode = -1;
++    volatile int retcode = -1;
+ 
+     if (!plugins) return 0;
+ 
+@@ -277,6 +279,7 @@ int plugins_restore_ies()
+         p!=NULL;
+         p=(plugin_t**)utarray_next(plugins, p))
+     {
++        if (!*p) continue; // unloaded after a crash
+         if (!(*p)->restore) continue;
+ 
+         setup_handlers(true);
+@@ -310,9 +313,9 @@ int plugins_restore_ies()
+ 
+ int plugins_reactivate_ie()
+ {
+-    plugin_t** p;
++    plugin_t** volatile p;
+ 
+-    int retcode = -1;
++    volatile int retcode = -1;
+ 
+     if (!plugins) return 0;
+ 
+@@ -320,6 +323,7 @@ int plugins_reactivate_ie()
+         p!=NULL;
+         p=(plugin_t**)utarray_next(plugins, p))
+     {
++        if (!*p) continue; // unloaded after a crash
+         if (!(*p)->activate) continue;
+ 
+         setup_handlers(true);
+@@ -353,8 +357,8 @@ int plugins_reactivate_ie()
+ 
+ int plugins_workarea(const char* output_name, int32_t x, int32_t y, int32_t width, int32_t height, int32_t insets[4])
+ {
+-    plugin_t** p;
+-    bool asked = false;
++    plugin_t** volatile p;
++    volatile bool asked = false;
+ 
+     if (!plugins) return -1;
+ 
+@@ -365,7 +369,7 @@ int plugins_workarea(const char* output_name, int32_t x, int32_t y, int32_t widt
+         if (!*p || !(*p)->workarea) continue;
+         asked = true;
+ 
+-        int retcode = -1;
++        volatile int retcode = -1;
+         setup_handlers(true);
+         int v = setjmp(checkpoint);
+         if (!v) retcode = (*p)->workarea(*p, output_name, x, y, width, height, insets);
+@@ -384,7 +388,7 @@ int plugins_workarea(const char* output_name, int32_t x, int32_t y, int32_t widt
+ 
+ int plugins_deinit()
+ {
+-    plugin_t** p;
++    plugin_t** volatile p;
+ 
+     if (!plugins) return 0;
+ 
+@@ -392,6 +396,7 @@ int plugins_deinit()
+         p!=NULL;
+         p=(plugin_t**)utarray_next(plugins, p))
+     {
++        if (!*p) continue; // unloaded after a crash
+         setup_handlers(true);
+         int v = setjmp(checkpoint);
+         if (!v) (*p)->deinit(*p);
+-- 
+2.56.1
+

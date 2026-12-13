@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wl-shimeji-nix <wl-shimeji-nix@localhost>
+Date: Sun, 13 Dec 2026 02:27:47 -0300
+Subject: [PATCH 3/5] shimejictl and spawn fixes
+
+- convert no longer starts or needs the overlay, so packs can be converted
+  offline (e.g. in a Nix build sandbox).
+- summon -x/-y/--position are integers (they crashed struct.pack as strings).
+- mascot IDs given with -i match the number the overlay logs, not only the
+  full protocol object ID.
+- the overlay applies the starting behaviour sent with a spawn request; it
+  was read and then ignored.
+- convert accepts palette and greyscale images (converted to RGBA) instead
+  of aborting.
+---
+ src/protocol/messages.c  | 13 ++++++++++++-
+ src/shimejictl/client.py | 39 +++++++++++++++++++++++++++++----------
+ 2 files changed, 41 insertions(+), 11 deletions(-)
+
+diff --git a/src/protocol/messages.c b/src/protocol/messages.c
+index 6e702de..e636241 100644
+--- a/src/protocol/messages.c
++++ b/src/protocol/messages.c
+@@ -720,6 +720,15 @@ bool protocol_handler_reload_prototype(struct protocol_client* client, ipc_packe
+     return true;
+ }
+ 
++static void apply_spawn_behavior(struct mascot* mascot, void* data)
++{
++    const char* name = data;
++    if (!mascot || !name || !*name) return;
++    const struct mascot_behavior* behavior = mascot_prototype_behavior_by_name(mascot->prototype, name);
++    if (behavior) mascot_set_behavior(mascot, behavior);
++    else WARN("Spawn: prototype %s has no behavior %s", mascot->prototype->name, name);
++}
++
+ bool protocol_handler_spawn(struct protocol_client* client, ipc_packet_t* packet)
+ {
+     struct protocol_server_state* state = protocol_get_server_state();
+@@ -758,7 +767,9 @@ bool protocol_handler_spawn(struct protocol_client* client, ipc_packet_t* packet
+     if (!target_environment) warning = protocol_builder_notice(NOTICE_SEVERITY_WARNING, "spawn.error.environment.not_found", NULL, 0, true);
+ 
+     if (prototype && target_environment) {
+-        environment_summon_mascot(target_environment, prototype, x, y, NULL, NULL);
++        // Honour the requested starting behaviour (it used to be read and dropped).
++        environment_summon_mascot(target_environment, prototype, x, y,
++                                  summon_behavior[0] ? apply_spawn_behavior : NULL, summon_behavior);
+     }
+ 
+     if (warning) ipc_connector_send(client->connector, warning);
+diff --git a/src/shimejictl/client.py b/src/shimejictl/client.py
+index 3259104..bbd2725 100644
+--- a/src/shimejictl/client.py
++++ b/src/shimejictl/client.py
+@@ -305,6 +305,15 @@ def prototype_find(name: str) -> Prototype | None:
+ 
+     return None
+ 
++def find_mascot(mascot_id: int):
++    # Accept both the full protocol object ID and the plain mascot number the
++    # overlay logs (the low 24 bits).
++    mascot = mascots.get(mascot_id)
++    if mascot is None:
++        mascot = next((m for k, m in mascots.items() if (k & 0x00FFFFFF) == mascot_id), None)
++    return mascot
++
++
+ def converter_handler(arguments: argparse.Namespace, client: Client, parser):
+     if not os.path.exists(arguments.input):
+         print(f"Input file '{arguments.input}' does not exist.")
+@@ -494,6 +503,10 @@ def converter_handler(arguments: argparse.Namespace, client: Client, parser):
+             for file in files:
+                 if file.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")):
+                     img = Image.open(os.path.join(path, file))
++                    # The QOI encoder takes only RGB/RGBA; packs often ship
++                    # palette or greyscale PNGs.
++                    if img.mode not in ("RGB", "RGBA"):
++                        img = img.convert("RGBA")
+                     tempf = tempfile.NamedTemporaryFile(delete=False)
+                     tempf.close()
+                     encode_img(img, False, tempf.name)
+@@ -732,10 +745,10 @@ def mascot_handler(arguments: argparse.Namespace, client: Client, parser):
+ 
+             if not arguments.select and (not arguments.position or not arguments.x or not arguments.y):
+                 if arguments.position is None:
+-                    xpos = arguments.x or -1
+-                    ypos = arguments.y or 128
++                    xpos = arguments.x if arguments.x is not None else -1
++                    ypos = arguments.y if arguments.y is not None else 128
+                 else:
+-                    xpos, ypos = arguments.position.split(',')
++                    xpos, ypos = map(int, arguments.position.split(','))
+ 
+                 random_env: Environment = random.choice(envs) if envs else random.choice(list(environments.values()))
+                 if xpos == -1:
+@@ -816,7 +829,7 @@ def mascot_handler(arguments: argparse.Namespace, client: Client, parser):
+                     print(f"Provided ID is not a number")
+                     exit(1)
+ 
+-                mascot = mascots.get(int(arguments.id))
++                mascot = find_mascot(int(arguments.id))
+                 if not mascot:
+                     print(f"Mascot with ID {arguments.id} not found")
+                     exit(1)
+@@ -863,7 +876,7 @@ def mascot_handler(arguments: argparse.Namespace, client: Client, parser):
+                 if not arguments.id.isdigit():
+                     print("Invalid ID")
+                     exit(1)
+-                mascot = mascots.get(int(arguments.id))
++                mascot = find_mascot(int(arguments.id))
+ 
+             if not mascot:
+                 print("Mascot not found")
+@@ -937,7 +950,7 @@ def mascot_handler(arguments: argparse.Namespace, client: Client, parser):
+                 if not arguments.id.isdigit():
+                     print("Invalid ID")
+                     exit(1)
+-                mascot = mascots.get(int(arguments.id))
++                mascot = find_mascot(int(arguments.id))
+ 
+             if not mascot:
+                 print("Mascot not found")
+@@ -1236,8 +1249,8 @@ if __name__ == "__main__":
+     summoner.add_argument("name", help="Name of the mascot to summon. You can see available mascot types using prototypes list")
+     summoner.add_argument('-s', "--select", action="store_true", help="Use selection mechanism to select place where to summon")
+     summoner.add_argument("-e", "--environment", action="append", help="Selects possible environments to summon in. If specified with select, will act as filter for the selection")
+-    summoner.add_argument("-x", help="Selects X coordinates to summon in. Does nothing when select is specified.")
+-    summoner.add_argument("-y", help="Selects Y coordinates to summon in. Does nothing when select is specified.")
++    summoner.add_argument("-x", type=int, help="Selects X coordinates to summon in. Does nothing when select is specified.")
++    summoner.add_argument("-y", type=int, help="Selects Y coordinates to summon in. Does nothing when select is specified.")
+     summoner.add_argument("--position", help="Takes a position in the format x,y, mutually exclusive with -x and -y")
+     summoner.add_argument("-b", "--behavior", help="Specifies starting behavior.", default="")
+ 
+@@ -1328,8 +1341,8 @@ if __name__ == "__main__":
+     summoner.add_argument("name", help="Name of the mascot to summon. You can see available mascot types using prototypes list")
+     summoner.add_argument('-s', "--select", action="store_true", help="Use selection mechanism to select place where to summon")
+     summoner.add_argument("-e", "--environment", action="append", help="Selects possible environments to summon in. If specified with select, will act as filter for the selection")
+-    summoner.add_argument("-x", help="Selects X coordinates to summon in. Does nothing when select is specified.")
+-    summoner.add_argument("-y", help="Selects Y coordinates to summon in. Does nothing when select is specified.")
++    summoner.add_argument("-x", type=int, help="Selects X coordinates to summon in. Does nothing when select is specified.")
++    summoner.add_argument("-y", type=int, help="Selects Y coordinates to summon in. Does nothing when select is specified.")
+     summoner.add_argument("--position", help="Takes a position in the format x,y, mutually exclusive with -x and -y")
+     summoner.add_argument("-b", "--behavior", help="Specifies starting behavior.", default="")
+ 
+@@ -1410,6 +1423,12 @@ if __name__ == "__main__":
+         startopts["start"] = False
+         startopts["is_config_req"] = True
+ 
++    # Converting packs only reads and writes files: no overlay needed, which
++    # also makes it usable in build sandboxes without a Wayland session.
++    if arguments.category == "convert":
++        converter_handler(arguments, None, convert_category)
++        exit(0)
++
+     try:
+         client = Client(socket_path, startopts)
+     except KeyboardInterrupt:
+-- 
+2.56.1
+
